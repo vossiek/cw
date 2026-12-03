@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Geschützter Bereich</title>
+  <meta name="robots" content="noindex, nofollow">
+  <link rel="icon" href="img/favicon.svg" type="image/svg+xml">
+  <link rel="icon" href="favicon.ico" sizes="any">
+  <link rel="apple-touch-icon" href="img/apple-touch-icon.png">
+  <meta name="theme-color" content="#262261">
+  <style>
+    :root { --ink:#1d2433; --muted:#5d6678; --navy:#262261; --pink:#EB008B; --bg:#f7f8fa; --line:#e3e6ec; }
+    * { box-sizing: border-box; }
+    body { margin:0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+           color:var(--ink); background:var(--bg); line-height:1.55;
+           padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+    main { max-width: 960px; margin: 0 auto; padding: 28px 16px 16px; }
+    h1 { margin: 0 0 6px; font-size: 1.6rem; color: var(--navy); }
+    .sub { margin: 0 0 16px; color: var(--muted); }
+    [hidden] { display: none !important; }
+
+    #lock { max-width: 360px; margin: 12vh auto 0; text-align: center; }
+    #lock h1 { margin-bottom: 18px; }
+    #lock input { width: 100%; font-size: 1.4rem; padding: 12px 14px; text-align: center; letter-spacing: .3em;
+                  border: 1px solid var(--line); border-radius: 10px; background: #fff; color: var(--ink); }
+    #lock input::placeholder { letter-spacing: normal; }
+    #lock input:focus { outline: 2px solid var(--navy); outline-offset: 1px; }
+    #lock button { margin-top: 12px; width: 100%; font-size: 1.05rem; padding: 12px; border: 0; border-radius: 10px;
+                   background: var(--navy); color: #fff; cursor: pointer; }
+    #lock button:disabled { opacity: .6; cursor: default; }
+    #msg { min-height: 1.5em; margin: 10px 0 0; color: var(--pink); font-size: .95rem; }
+
+    .player { position: relative; background:#000; border-radius: 10px; overflow: hidden;
+              aspect-ratio: 16 / 9; box-shadow: 0 6px 24px rgba(29,36,51,.15); }
+    .player img, .player video { position:absolute; inset:0; display:block; width:100%; height:100%; object-fit: contain; background:#000; }
+    #loading { position:absolute; left:0; right:0; bottom:0; padding: 14px 16px; color:#fff;
+               background: linear-gradient(transparent, rgba(0,0,0,.75)); font-size:.95rem; }
+    #bar { height: 4px; background: rgba(255,255,255,.3); border-radius: 2px; margin-top: 8px; overflow: hidden; }
+    #bar div { height: 100%; width: 0; background: #fff; transition: width .2s; }
+
+    footer { max-width: 960px; margin: 0 auto; padding: 16px; border-top: 1px solid var(--line);
+             font-size: .85rem; color: var(--muted); }
+    footer a { color: var(--muted); margin-right: 16px; }
+  </style>
+</head>
+<body>
+  <main>
+    <form id="lock" autocomplete="off">
+      <h1>Geschützter Bereich</h1>
+      <input id="pw" type="password" inputmode="numeric" autocomplete="current-password" placeholder="Passwort" aria-label="Passwort" required autofocus>
+      <button id="go" type="submit">Öffnen</button>
+      <p id="msg" role="alert"></p>
+    </form>
+
+    <section id="content" hidden>
+      <h1 id="title"></h1>
+      <p class="sub" id="sub"></p>
+      <div class="player">
+        <img id="poster" alt="">
+        <video id="video" controls playsinline preload="auto" hidden></video>
+        <div id="loading">Video wird geladen … <span id="pct">0 %</span><div id="bar"><div></div></div></div>
+      </div>
+    </section>
+  </main>
+  <footer>
+    <a href="https://cv.vossiek.io/">Lebenslauf</a>
+    <a href="https://cv.vossiek.io/impressum.html">Impressum</a>
+    <a href="https://cv.vossiek.io/datenschutz.html">Datenschutz</a>
+  </footer>
+
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const KEY = 'cw-pw';
+  const enc = new TextEncoder();
+  const hex = h => new Uint8Array(h.match(/../g).map(b => parseInt(b, 16)));
+
+  async function deriveKey(pw) {
+    const p = await (await fetch('params.json', { cache: 'no-cache' })).json();
+    const base = await crypto.subtle.importKey('raw', enc.encode(pw), 'PBKDF2', false, ['deriveKey']);
+    return crypto.subtle.deriveKey(
+      { name: 'PBKDF2', hash: 'SHA-256', salt: hex(p.salt), iterations: p.iter },
+      base, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
+  }
+  async function decrypt(key, buf) {
+    const b = new Uint8Array(buf);
+    return crypto.subtle.decrypt({ name: 'AES-GCM', iv: b.subarray(0, 12) }, key, b.subarray(12));
+  }
+  async function fetchWithProgress(url, onProgress) {
+    const r = await fetch(url);
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const total = +r.headers.get('content-length') || 0;
+    if (!r.body || !total) return r.arrayBuffer();
+    const out = new Uint8Array(total);
+    const reader = r.body.getReader();
+    let got = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (got + value.length > out.length) return new Blob([out.subarray(0, got), value]).arrayBuffer();
+      out.set(value, got); got += value.length;
+      onProgress(got / total);
+    }
+    return out.buffer.slice(0, got);
+  }
+
+  async function unlock(pw) {
+    const key = await deriveKey(pw);
+    let meta;
+    try {
+      meta = JSON.parse(new TextDecoder().decode(await decrypt(key, await (await fetch('meta.enc')).arrayBuffer())));
+    } catch (e) { return false; }
+    try { sessionStorage.setItem(KEY, pw); } catch (e) {}
+    document.title = meta.doctitle;
+    $('title').textContent = meta.title;
+    $('sub').textContent = meta.sub;
+    $('lock').hidden = true;
+    $('content').hidden = false;
+
+    decrypt(key, await (await fetch('poster.enc')).arrayBuffer())
+      .then(b => { $('poster').src = URL.createObjectURL(new Blob([b], { type: 'image/jpeg' })); })
+      .catch(() => {});
+
+    const bar = $('bar').firstElementChild;
+    try {
+      const data = await fetchWithProgress('video.enc', f => {
+        $('pct').textContent = Math.round(f * 100) + ' %';
+        bar.style.width = (f * 100) + '%';
+      });
+      $('pct').textContent = 'wird entschlüsselt …';
+      const plain = await decrypt(key, data);
+      const v = $('video');
+      v.src = URL.createObjectURL(new Blob([plain], { type: 'video/mp4' }));
+      if ($('poster').src) v.poster = $('poster').src;
+      v.hidden = false;
+      $('poster').hidden = true;
+      $('loading').hidden = true;
+    } catch (e) {
+      $('loading').textContent = 'Das Video konnte nicht geladen werden. Bitte Seite neu laden.';
+    }
+    return true;
+  }
+
+  $('lock').addEventListener('submit', async ev => {
+    ev.preventDefault();
+    const pw = $('pw').value.trim();
+    if (!pw) return;
+    $('go').disabled = true; $('msg').textContent = '';
+    $('go').textContent = 'Prüfe …';
+    try {
+      if (!(await unlock(pw))) {
+        $('msg').textContent = 'Passwort falsch.';
+        $('pw').select();
+      }
+    } catch (e) {
+      $('msg').textContent = 'Fehler beim Laden. Bitte erneut versuchen.';
+    }
+    $('go').disabled = false; $('go').textContent = 'Öffnen';
+  });
+
+  let saved = null;
+  try { saved = sessionStorage.getItem(KEY); } catch (e) {}
+  if (saved) unlock(saved).catch(() => {});
+})();
+</script>
+</body>
+</html>
